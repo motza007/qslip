@@ -46,7 +46,8 @@ public final class SlipLedgerStore {
                 r.categoryKey = o.optString("category", "Other");
                 r.dateText = o.optString("date", "");
                 r.refNo = o.optString("ref", "");
-                r.detailText = o.optString("detailText", "");
+                String storedDetail = o.optString("detailText", "");
+                r.detailText = SlipParser.sanitizeStoredDetail(storedDetail);
                 r.nlpKeywords = o.optString("nlpKeywords", "");
                 r.imagePath = o.optString("imagePath", "");
                 out.add(r);
@@ -224,7 +225,7 @@ public final class SlipLedgerStore {
                 AppLang.t(ctx, "Category"),
                 AppLang.t(ctx, "Amount"),
                 AppLang.t(ctx, "Signed"),
-                AppLang.t(ctx, "Details (OCR Text)"),
+                AppLang.t(ctx, "Slip Details"),
                 AppLang.isThai(ctx) ? "อ้างอิง" : "Ref",
                 AppLang.t(ctx, "Photo")
         ));

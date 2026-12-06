@@ -22,11 +22,16 @@ public final class SlipParser {
             "(?:THB|฿|USD|\\$|บาท|จำนวนเงิน|จำนวน|ยอดโอน|ยอดชำระ|ยอดสุทธิ|รวมทั้งสิ้น|รวม|TOTAL|AMOUNT|NET)?\\s*([0-9]{1,3}(?:,[0-9]{3})*(?:\\.[0-9]{1,2})?|[0-9]+\\.[0-9]{2})",
             Pattern.CASE_INSENSITIVE);
     private static final Pattern DATE_PATTERN = Pattern.compile(
-            "(\\d{1,2}[\\s/\\-](?:ม\\.ค\\.|ก\\.พ\\.|มี\\.ค\\.|เม\\.ย\\.|พ\\.ค\\.|มิ\\.ย\\.|ก\\.ค\\.|ส\\.ค\\.|ก\\.ย\\.|ต\\.ค\\.|พ\\.ย\\.|ธ\\.ค\\.|Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec|\\d{1,2})[\\s/\\-]\\d{2,4})",
+            "(\\d{1,2}[\\s/\\-](?:ม\\.ค\\.|ก\\.พ\\.|มี\\.ค\\.|เม\\.ย\\.|พ\\.ค\\.|มิ\\.ย\\.|ก\\.ค\\.|ส\\.ค\\.|ก\\.ย\\.|ต\\.ค\\.|พ\\.ย\\.|ธ\\.ค\\.|Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec|\\d{1,2})[\\s/\\-]\\d{2,4}(?:\\s+\\d{1,2}[:.]\\d{2}(?:\\s*น\\.)?)?)",
             Pattern.CASE_INSENSITIVE);
     private static final Pattern REF_PATTERN = Pattern.compile(
-            "(?:Ref(?:erence)?|รหัสอ้างอิง|เลขที่รายการ|เลขที่อ้างอิง|Trace|Inv(?:oice)?\\s*No\\.?)[:\\s#]*([A-Z0-9\\-]{6,26})",
+            "(?:Ref(?:erence)?|รหัสอ้างอิง|เลขที่รายการ|เลขที่อ้างอิง|Trace|Inv(?:oice)?\\s*No\\.?)[:\\s#\\r\\n]*([A-Z0-9\\-]{6,28})",
             Pattern.CASE_INSENSITIVE);
+    private static final Pattern BBOX_COMMENT_PATTERN = Pattern.compile("<!--[\\s\\S]*?-->");
+    private static final Pattern JSON_TEXT_FALLBACK = Pattern.compile("\"text\"\\s*:\\s*\"((?:[^\"\\\\]|\\\\.)*)\"");
+    private static final Pattern NOISE_PREFIX_TITLE = Pattern.compile(
+            "^[A-Za-z0-9]{1,6}\\s+(?=(?:นาย|นางสาว|นาง|น\\.ส\\.|ด\\.ช\\.|ด\\.ญ\\.|บริษัท|บจก\\.|หจก\\.|ร้าน))");
+    private static final Pattern CURRENCY_TYPO = Pattern.compile("(\\d[0-9,]*\\.\\d{2})\\s*พท\\b");
 
     private static final String[] INCOME_KEYWORDS = {
             "เงินเข้า", "โอนเข้า", "รับโอน", "ได้รับเงิน", "ยอดเข้า", "รับชำระ",
@@ -51,21 +56,102 @@ public final class SlipParser {
     }
 
     public static SlipRecord parse(String rawOcr, String nlpJson, String imagePath) {
-        String safeOcr = rawOcr != null ? rawOcr : "";
+        String cleanText = extractCleanOcrText(rawOcr);
         NlpSignals nlp = parseNlp(nlpJson);
 
         SlipRecord r = new SlipRecord();
         r.id = String.valueOf(System.currentTimeMillis());
         r.imagePath = imagePath != null ? imagePath : "";
-        r.detailText = cleanDetailText(safeOcr);
         r.nlpKeywords = nlp.summary;
-        r.dateText = extractDate(safeOcr, nlp.dates);
-        r.merchantOrBank = detectBankOrMerchant(safeOcr, nlp);
-        r.amount = extractBestAmount(safeOcr, nlp.moneyValues);
-        analyzeCashflow(safeOcr, r);
-        r.categoryKey = inferCategory(safeOcr, r.merchantOrBank, r.isIncome, r.flowType);
-        r.refNo = extractRef(safeOcr);
+        r.dateText = extractDate(cleanText, nlp.dates);
+        r.merchantOrBank = detectBankOrMerchant(cleanText, nlp);
+        r.amount = extractBestAmount(cleanText, nlp.moneyValues);
+        analyzeCashflow(cleanText, r);
+        r.categoryKey = inferCategory(cleanText, r.merchantOrBank, r.isIncome, r.flowType);
+        r.refNo = extractRef(cleanText);
+        r.detailText = cleanDetailText(cleanText);
         return r;
+    }
+
+    /**
+     * Converts raw nativeRunTextFile output (JSON {"ok":true,"text":...,"markdown":...},
+     * HTML BBOX comments, or Markdown) into clean, readable plain text for everyday users.
+     */
+    public static String extractCleanOcrText(String rawOutput) {
+        if (rawOutput == null) return "";
+        String trimmed = rawOutput.trim();
+        if (trimmed.isEmpty()) return "";
+
+        String extracted = trimmed;
+        if (trimmed.startsWith("{")) {
+            boolean parsedOk = false;
+            try {
+                JSONObject obj = new JSONObject(trimmed);
+                String t = obj.optString("text", "").trim();
+                if (t.isEmpty()) t = obj.optString("markdown", "").trim();
+                if (!t.isEmpty()) {
+                    extracted = t;
+                    parsedOk = true;
+                }
+            } catch (Exception ignored) {
+            }
+            if (!parsedOk) {
+                Matcher jm = JSON_TEXT_FALLBACK.matcher(trimmed);
+                if (jm.find()) {
+                    extracted = unescapeJsonString(jm.group(1));
+                }
+            }
+        }
+
+        extracted = extracted.replace("\\r\\n", "\n").replace("\\n", "\n").replace("\\t", " ");
+        extracted = BBOX_COMMENT_PATTERN.matcher(extracted).replaceAll(" ");
+        extracted = extracted.replaceAll("(?m)^\\s*#{1,6}\\s*", "");
+        extracted = extracted.replaceAll("(?m)^\\s*[-*_]{3,}\\s*$", "");
+        extracted = extracted.replace("**", "").replace("__", "").replace("`", "").replace("|", " ");
+
+        List<String> cleaned = new ArrayList<>();
+        String[] lines = extracted.split("\\r?\\n");
+        for (String line : lines) {
+            String s = line.replaceAll("\\s+", " ").trim();
+            if (s.isEmpty()) continue;
+            s = NOISE_PREFIX_TITLE.matcher(s).replaceFirst("");
+            s = CURRENCY_TYPO.matcher(s).replaceAll("$1 บาท");
+            s = s.replaceAll("\\s*(?:สแกนตรวจสอบสลิป|ตรวจสอบสลิป)\\s*$", "").trim();
+            if (s.isEmpty() || isUiNoiseLine(s)) continue;
+            cleaned.add(s);
+        }
+        return String.join("\n", cleaned);
+    }
+
+    /**
+     * Auto-cleans legacy saved detailText values that contained raw JSON, BBOX, or NLP tags.
+     */
+    public static String sanitizeStoredDetail(String stored) {
+        if (stored == null) return "";
+        String s = stored.trim();
+        if (s.isEmpty()) return "";
+        int nlpIdx = s.lastIndexOf("\n\nNLP:");
+        if (nlpIdx >= 0) s = s.substring(0, nlpIdx).trim();
+        if (s.startsWith("NLP:")) s = "";
+        return cleanDetailText(extractCleanOcrText(s));
+    }
+
+    private static String unescapeJsonString(String s) {
+        if (s == null) return "";
+        return s.replace("\\\"", "\"")
+                .replace("\\/", "/")
+                .replace("\\r\\n", "\n")
+                .replace("\\n", "\n")
+                .replace("\\t", " ")
+                .replace("\\\\", "\\");
+    }
+
+    private static boolean isUiNoiseLine(String s) {
+        String low = s.toLowerCase(Locale.US);
+        return low.equals("in+") || low.equals("in") || low.equals("qr")
+                || s.equals("สแกน") || s.equals("ตรวจสอบสลิป")
+                || s.equals("สแกนตรวจสอบสลิป") || s.equals("ตรวจสอบ")
+                || low.equals("scan") || low.equals("verify slip");
     }
 
     private static final class NlpSignals {
@@ -312,18 +398,43 @@ public final class SlipParser {
         return m.find() ? m.group(1).trim() : "";
     }
 
-    private static String cleanDetailText(String rawOcr) {
-        if (rawOcr == null || rawOcr.trim().isEmpty()) return "";
+    private static String cleanDetailText(String cleanOcr) {
+        if (cleanOcr == null || cleanOcr.trim().isEmpty()) return "";
+        String[] rawLines = cleanOcr.split("\\r?\\n");
+        List<String> lines = new ArrayList<>();
+        for (String line : rawLines) {
+            String t = line.trim();
+            if (!t.isEmpty()) lines.add(t);
+        }
+
         StringBuilder sb = new StringBuilder();
-        String[] lines = rawOcr.split("\\r?\\n");
-        for (String line : lines) {
-            String clean = line.replaceAll("[#*`]", "").trim();
-            if (clean.isEmpty()) continue;
+        for (int i = 0; i < lines.size(); i++) {
+            String cur = lines.get(i);
+            String formatted = cur;
+            if (isPairableLabel(cur) && i + 1 < lines.size()) {
+                String next = lines.get(i + 1);
+                if (!isPairableLabel(next)) {
+                    String lbl = cur.endsWith(":") ? cur : cur + ":";
+                    formatted = lbl + " " + next;
+                    i++;
+                }
+            }
             if (sb.length() > 0) sb.append('\n');
-            sb.append(clean);
+            sb.append(formatted);
             if (sb.length() >= 780) break;
         }
         String res = sb.toString().trim();
         return res.length() > 800 ? res.substring(0, 800) : res;
+    }
+
+    private static boolean isPairableLabel(String s) {
+        if (s == null || s.isEmpty()) return false;
+        if (s.endsWith(":") && s.length() <= 28) return true;
+        String low = s.toLowerCase(Locale.US);
+        return s.equals("จำนวน") || s.equals("จำนวนเงิน") || s.equals("ยอดโอน")
+                || s.equals("ค่าธรรมเนียม") || s.equals("เลขที่รายการ")
+                || s.equals("รหัสอ้างอิง") || s.equals("รหัสพร้อมเพย์")
+                || s.equals("ยอดสุทธิ") || s.equals("รวมทั้งสิ้น")
+                || low.equals("amount") || low.equals("fee") || low.equals("total");
     }
 }

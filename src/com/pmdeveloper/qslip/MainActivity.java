@@ -724,7 +724,7 @@ public class MainActivity extends Activity implements ProEntitlementManager.List
             iv.setImageBitmap(previewBmp);
             iv.setAdjustViewBounds(true);
             iv.setScaleType(ImageView.ScaleType.FIT_CENTER);
-            iv.setMaxHeight(dp(210));
+            iv.setMaxHeight(dp(145));
             iv.setBackground(LiquidGlass.mutedPill(this, 12, lightTheme));
             iv.setPadding(dp(4), dp(4), dp(4), dp(4));
             iv.setOnClickListener(v -> showFullPhotoDialog(rec.imagePath));
@@ -734,7 +734,7 @@ public class MainActivity extends Activity implements ProEntitlementManager.List
 
         box.addView(spaceV(12));
         TextView detLbl = new TextView(this);
-        detLbl.setText(t("Details (OCR Text)"));
+        detLbl.setText(t("Slip Details"));
         detLbl.setTextSize(12.5f);
         detLbl.setTypeface(Typeface.DEFAULT_BOLD);
         detLbl.setTextColor(LiquidGlass.textPrimary(lightTheme));
@@ -743,14 +743,11 @@ public class MainActivity extends Activity implements ProEntitlementManager.List
 
         TextView detTv = new TextView(this);
         String bodyText = (rec.detailText != null && !rec.detailText.trim().isEmpty())
-                ? rec.detailText.trim()
-                : (rec.refNo != null && !rec.refNo.isEmpty() ? "Ref: " + rec.refNo : "-");
-        if (rec.nlpKeywords != null && !rec.nlpKeywords.isEmpty()) {
-            bodyText = bodyText + "\n\nNLP: " + rec.nlpKeywords;
-        }
+                ? SlipParser.sanitizeStoredDetail(rec.detailText)
+                : (rec.refNo != null && !rec.refNo.isEmpty() ? t("Ref") + ": " + rec.refNo : "-");
         detTv.setText(bodyText);
-        detTv.setTextSize(12.5f);
-        detTv.setLineSpacing(dp(3), 1f);
+        detTv.setTextSize(14f);
+        detTv.setLineSpacing(dp(4), 1f);
         detTv.setTextColor(LiquidGlass.textPrimary(lightTheme));
         detTv.setBackground(LiquidGlass.mutedPill(this, 12, lightTheme));
         detTv.setPadding(dp(12), dp(10), dp(12), dp(10));
@@ -786,7 +783,7 @@ public class MainActivity extends Activity implements ProEntitlementManager.List
             dlg.getWindow().setLayout(maxW, ViewGroup.LayoutParams.WRAP_CONTENT);
             outer.setLayoutParams(new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
             sv.setLayoutParams(new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
-                    Math.min(maxH - dp(90), dp(460))));
+                    Math.min(maxH - dp(80), dp(620))));
         }
         dlg.show();
     }
@@ -976,17 +973,17 @@ public class MainActivity extends Activity implements ProEntitlementManager.List
         box.addView(spaceV(10));
 
         TextView detLabel = new TextView(this);
-        detLabel.setText(t("Details (OCR Text)"));
+        detLabel.setText(t("Slip Details"));
         detLabel.setTextSize(12f);
         detLabel.setTypeface(Typeface.DEFAULT_BOLD);
         detLabel.setTextColor(LiquidGlass.textMuted(lightTheme));
         box.addView(detLabel);
         box.addView(spaceV(4));
 
-        EditText detEt = inputField(t("Details (OCR Text)"), rec.detailText != null ? rec.detailText : "");
+        EditText detEt = inputField(t("Slip Details"), rec.detailText != null ? SlipParser.sanitizeStoredDetail(rec.detailText) : "");
         detEt.setMinLines(3);
         detEt.setMaxLines(6);
-        detEt.setTextSize(12.5f);
+        detEt.setTextSize(13.5f);
         detEt.setGravity(Gravity.TOP | Gravity.START);
         box.addView(detEt);
 
@@ -1235,12 +1232,13 @@ public class MainActivity extends Activity implements ProEntitlementManager.List
                     while (is != null && (n = is.read(buf)) > 0) fos.write(buf, 0, n);
                 }
                 ensureEngineLoaded();
-                String raw = nativeHandle != 0L ? QTensorOcrNative.nativeRunTextFile(nativeHandle, tmp.getAbsolutePath()) : "";
-                String nlpJson = (nativeHandle != 0L && nlpReady && raw != null && !raw.trim().isEmpty())
-                        ? QTensorOcrNative.nativeAnalyzeNlpJson(nativeHandle, raw)
+                String rawJsonOrText = nativeHandle != 0L ? QTensorOcrNative.nativeRunTextFile(nativeHandle, tmp.getAbsolutePath()) : "";
+                String cleanText = SlipParser.extractCleanOcrText(rawJsonOrText);
+                String nlpJson = (nativeHandle != 0L && nlpReady && !cleanText.isEmpty())
+                        ? QTensorOcrNative.nativeAnalyzeNlpJson(nativeHandle, cleanText)
                         : "";
                 String savedImagePath = SlipLedgerStore.saveSlipImage(this, tmp, recordId);
-                SlipRecord parsed = SlipParser.parse(raw, nlpJson, savedImagePath);
+                SlipRecord parsed = SlipParser.parse(cleanText, nlpJson, savedImagePath);
                 parsed.id = recordId;
                 DailyQuotaManager.consumeOne(this, pro);
                 runOnUiThread(() -> {
