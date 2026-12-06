@@ -7,6 +7,8 @@ import android.content.ContentValues;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.ColorDrawable;
@@ -16,12 +18,14 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.Environment;
 import android.provider.MediaStore;
+import android.text.TextUtils;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.Window;
 import android.widget.EditText;
 import android.widget.FrameLayout;
+import android.widget.HorizontalScrollView;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
@@ -62,7 +66,9 @@ public class MainActivity extends Activity implements ProEntitlementManager.List
 
     private boolean lightTheme = true;
     private int currentTab = TAB_SCAN;
+    private int ledgerFilter = 0; // 0=All, 1=Expense, 2=Income
     private boolean scanning = false;
+    private boolean nlpReady = false;
     private EngineState engineState = EngineState.LOADING;
     private String engineError = "";
 
@@ -101,18 +107,28 @@ public class MainActivity extends Activity implements ProEntitlementManager.List
     private void initEngineAsync() {
         executor.execute(() -> {
             try {
-                File textModel = modelManager.ensureTextModel();
-                long h = QTensorOcrNative.nativeCreate(4);
-                if (h == 0L) throw new IllegalStateException("nativeCreate failed");
-                int rc = QTensorOcrNative.nativeLoadText(h, textModel.getAbsolutePath());
-                if (rc != 0) throw new IllegalStateException("nativeLoadText rc=" + rc);
-                nativeHandle = h;
-                engineState = EngineState.READY;
+                ensureEngineLoaded();
             } catch (Throwable t) {
                 engineState = EngineState.ERROR;
                 engineError = t.getMessage() != null ? t.getMessage() : "init error";
             }
         });
+    }
+
+    private void ensureEngineLoaded() throws Exception {
+        if (nativeHandle != 0L) return;
+        File textModel = modelManager.ensureTextModel();
+        File nlpModel = modelManager.ensureNlpModel();
+        long h = QTensorOcrNative.nativeCreate(4);
+        if (h == 0L) throw new IllegalStateException("nativeCreate failed");
+        int rc = QTensorOcrNative.nativeLoadText(h, textModel.getAbsolutePath());
+        if (rc != 0) throw new IllegalStateException("nativeLoadText rc=" + rc);
+        QTensorOcrNative.nativeSetQualityMode(h, false);
+        int rcNlp = QTensorOcrNative.nativeLoadNlp(h, nlpModel.getAbsolutePath());
+        nlpReady = (rcNlp == 0);
+        android.util.Log.i("QSlipAI", "nativeLoadText rc=" + rc + " nativeLoadNlp rc=" + rcNlp);
+        nativeHandle = h;
+        engineState = EngineState.READY;
     }
 
     private void applySystemBars() {
@@ -283,7 +299,7 @@ public class MainActivity extends Activity implements ProEntitlementManager.List
         hero.addView(spaceV(10));
         hero.addView(actionButton(R.drawable.ic_camera, t("Take Receipt Photo"), false, v -> openCameraCapture()));
         hero.addView(spaceV(10));
-        hero.addView(actionButton(R.drawable.ic_text, t("Add Manual Entry"), false, v -> showEditSlipDialog(SlipParser.parse(""))));
+        hero.addView(actionButton(R.drawable.ic_text, t("Add Manual Entry"), false, v -> showEditSlipDialog(SlipParser.parse(""), false)));
         parent.addView(hero);
 
         List<SlipRecord> items = SlipLedgerStore.list(this);
@@ -481,7 +497,32 @@ public class MainActivity extends Activity implements ProEntitlementManager.List
             hdr.addView(clr);
         }
         card.addView(hdr);
+        card.addView(spaceV(8));
+
+        LinearLayout filterBar = new LinearLayout(this);
+        filterBar.setOrientation(LinearLayout.HORIZONTAL);
+        String[] fltLabels = { t("All"), t("Expense"), t("Income") };
+        for (int i = 0; i < 3; i++) {
+            final int idx = i;
+            if (i > 0) filterBar.addView(spaceH(6));
+            TextView chip = chipToggle(fltLabels[i], ledgerFilter == i, v -> {
+                if (ledgerFilter != idx) {
+                    ledgerFilter = idx;
+                    rebuildUi();
+                }
+            });
+            chip.setTextSize(12f);
+            filterBar.addView(chip, new LinearLayout.LayoutParams(0, dp(36), 1f));
+        }
+        card.addView(filterBar);
         card.addView(spaceV(10));
+
+        List<SlipRecord> visible = new java.util.ArrayList<>();
+        for (SlipRecord r : items) {
+            if (ledgerFilter == 1 && r.isIncome) continue;
+            if (ledgerFilter == 2 && !r.isIncome) continue;
+            visible.add(r);
+        }
 
         if (items.isEmpty()) {
             TextView em = new TextView(this);
@@ -491,18 +532,51 @@ public class MainActivity extends Activity implements ProEntitlementManager.List
             em.setGravity(Gravity.CENTER);
             em.setPadding(dp(16), dp(32), dp(16), dp(32));
             card.addView(em);
+        } else if (visible.isEmpty()) {
+            TextView em = new TextView(this);
+            em.setText(t("No entries match this filter"));
+            em.setTextSize(13.5f);
+            em.setTextColor(LiquidGlass.textMuted(lightTheme));
+            em.setGravity(Gravity.CENTER);
+            em.setPadding(dp(16), dp(32), dp(16), dp(32));
+            card.addView(em);
         } else {
             ScrollView sv = new ScrollView(this);
             LinearLayout list = new LinearLayout(this);
             list.setOrientation(LinearLayout.VERTICAL);
-            for (SlipRecord r : items) {
+            for (SlipRecord r : visible) {
                 LinearLayout row = new LinearLayout(this);
                 row.setOrientation(LinearLayout.HORIZONTAL);
                 row.setGravity(Gravity.CENTER_VERTICAL);
-                row.setMinimumHeight(dp(58));
+                row.setMinimumHeight(dp(64));
                 row.setBackground(LiquidGlass.mutedPill(this, 12, lightTheme));
-                row.setPadding(dp(12), dp(10), dp(12), dp(10));
+                row.setPadding(dp(10), dp(10), dp(12), dp(10));
                 row.setClickable(true);
+
+                FrameLayout thumbFrame = new FrameLayout(this);
+                thumbFrame.setBackground(LiquidGlass.iconBadge(this, 10, lightTheme,
+                        r.isIncome ? LiquidGlass.INCOME_GREEN : LiquidGlass.accent(lightTheme)));
+                thumbFrame.setLayoutParams(new LinearLayout.LayoutParams(dp(44), dp(54)));
+                Bitmap thumbBmp = decodeSampledBitmap(r.imagePath, dp(88), dp(108));
+                if (thumbBmp != null) {
+                    ImageView tiv = new ImageView(this);
+                    tiv.setImageBitmap(thumbBmp);
+                    tiv.setScaleType(ImageView.ScaleType.CENTER_CROP);
+                    tiv.setClipToOutline(true);
+                    GradientDrawable clip = new GradientDrawable();
+                    clip.setCornerRadius(dp(8));
+                    clip.setColor(Color.WHITE);
+                    tiv.setBackground(clip);
+                    thumbFrame.addView(tiv, new FrameLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+                } else {
+                    ImageView ph = new ImageView(this);
+                    ph.setImageResource(R.drawable.ic_photo);
+                    ph.setColorFilter(r.isIncome ? LiquidGlass.INCOME_GREEN : LiquidGlass.accent(lightTheme));
+                    thumbFrame.addView(ph, new FrameLayout.LayoutParams(dp(20), dp(20), Gravity.CENTER));
+                }
+                row.addView(thumbFrame);
+                row.addView(spaceH(10));
 
                 LinearLayout col = new LinearLayout(this);
                 col.setOrientation(LinearLayout.VERTICAL);
@@ -510,15 +584,30 @@ public class MainActivity extends Activity implements ProEntitlementManager.List
                 TextView m = new TextView(this);
                 m.setText(r.merchantOrBank);
                 m.setTextSize(14f);
+                m.setSingleLine(true);
+                m.setEllipsize(TextUtils.TruncateAt.END);
                 m.setTypeface(Typeface.DEFAULT_BOLD);
                 m.setTextColor(LiquidGlass.textPrimary(lightTheme));
                 col.addView(m);
 
+                String flowName = t(SlipLedgerStore.flowLabelKey(r));
                 TextView sub = new TextView(this);
-                sub.setText(t(r.categoryKey) + " · " + r.dateText);
-                sub.setTextSize(12f);
-                sub.setTextColor(LiquidGlass.textMuted(lightTheme));
+                sub.setText(flowName + " · " + t(r.categoryKey) + " · " + r.dateText);
+                sub.setTextSize(11.5f);
+                sub.setSingleLine(true);
+                sub.setEllipsize(TextUtils.TruncateAt.END);
+                sub.setTextColor(r.isIncome ? LiquidGlass.INCOME_GREEN : LiquidGlass.textMuted(lightTheme));
                 col.addView(sub);
+
+                if (r.detailText != null && !r.detailText.trim().isEmpty()) {
+                    TextView snip = new TextView(this);
+                    snip.setText(r.detailText.replace('\n', ' ').trim());
+                    snip.setTextSize(11f);
+                    snip.setSingleLine(true);
+                    snip.setEllipsize(TextUtils.TruncateAt.END);
+                    snip.setTextColor(LiquidGlass.textMuted(lightTheme));
+                    col.addView(snip);
+                }
                 row.addView(col);
 
                 TextView amt = new TextView(this);
@@ -526,9 +615,10 @@ public class MainActivity extends Activity implements ProEntitlementManager.List
                 amt.setTextSize(14.5f);
                 amt.setTypeface(Typeface.DEFAULT_BOLD);
                 amt.setTextColor(r.isIncome ? LiquidGlass.INCOME_GREEN : LiquidGlass.EXPENSE_RED);
-                amt.setPadding(dp(8), 0, dp(8), 0);
+                amt.setPadding(dp(8), 0, dp(4), 0);
                 row.addView(amt);
 
+                row.setOnClickListener(v -> showSlipDetailDialog(r));
                 row.setOnLongClickListener(v -> {
                     SlipLedgerStore.deleteById(this, r.id);
                     rebuildUi();
@@ -543,13 +633,236 @@ public class MainActivity extends Activity implements ProEntitlementManager.List
         parent.addView(card);
     }
 
-    private void showEditSlipDialog(SlipRecord rec) {
+    private Bitmap decodeSampledBitmap(String path, int reqW, int reqH) {
+        if (path == null || path.isEmpty()) return null;
+        File f = new File(path);
+        if (!f.exists()) return null;
+        try {
+            BitmapFactory.Options opts = new BitmapFactory.Options();
+            opts.inJustDecodeBounds = true;
+            BitmapFactory.decodeFile(path, opts);
+            int sample = 1;
+            int w = opts.outWidth;
+            int h = opts.outHeight;
+            while ((w / sample) > reqW * 2 && (h / sample) > reqH * 2) {
+                sample *= 2;
+            }
+            BitmapFactory.Options dec = new BitmapFactory.Options();
+            dec.inSampleSize = sample;
+            return BitmapFactory.decodeFile(path, dec);
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private void showSlipDetailDialog(SlipRecord rec) {
         Dialog dlg = new Dialog(this);
         dlg.requestWindowFeature(Window.FEATURE_NO_TITLE);
+
+        LinearLayout outer = new LinearLayout(this);
+        outer.setOrientation(LinearLayout.VERTICAL);
+        outer.setBackground(LiquidGlass.surface(this, 20, lightTheme, 0, false));
+        outer.setPadding(dp(16), dp(16), dp(16), dp(16));
+
+        ScrollView sv = new ScrollView(this);
+        sv.setLayoutParams(new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
-        box.setBackground(LiquidGlass.surface(this, 20, lightTheme, 0, false));
-        box.setPadding(dp(18), dp(18), dp(18), dp(18));
+
+        LinearLayout topRow = new LinearLayout(this);
+        topRow.setOrientation(LinearLayout.HORIZONTAL);
+        topRow.setGravity(Gravity.CENTER_VERTICAL);
+        TextView title = new TextView(this);
+        title.setText(rec.merchantOrBank);
+        title.setTextSize(17f);
+        title.setTypeface(Typeface.DEFAULT_BOLD);
+        title.setTextColor(LiquidGlass.textPrimary(lightTheme));
+        topRow.addView(title, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        TextView amtTv = new TextView(this);
+        amtTv.setText(formatAmount(rec.amount, rec.isIncome));
+        amtTv.setTextSize(17.5f);
+        amtTv.setTypeface(Typeface.DEFAULT_BOLD);
+        amtTv.setTextColor(rec.isIncome ? LiquidGlass.INCOME_GREEN : LiquidGlass.EXPENSE_RED);
+        topRow.addView(amtTv);
+        box.addView(topRow);
+        box.addView(spaceV(6));
+
+        int flowColor = rec.isIncome ? LiquidGlass.INCOME_GREEN : LiquidGlass.EXPENSE_RED;
+        TextView flowBadge = new TextView(this);
+        String flowLabel = t(SlipLedgerStore.flowLabelKey(rec)) + " · " + t(rec.isIncome ? "Income" : "Expense")
+                + " · " + t(rec.categoryKey) + " · " + rec.dateText;
+        flowBadge.setText(flowLabel);
+        flowBadge.setTextSize(12.5f);
+        flowBadge.setTypeface(Typeface.DEFAULT_BOLD);
+        flowBadge.setTextColor(flowColor);
+        flowBadge.setBackground(LiquidGlass.iconBadge(this, 10, lightTheme, flowColor));
+        flowBadge.setPadding(dp(10), dp(6), dp(10), dp(6));
+        box.addView(flowBadge);
+
+        if (rec.flowReason != null && !rec.flowReason.isEmpty()) {
+            TextView reasonTv = new TextView(this);
+            reasonTv.setText(tf("Matched: %s", rec.flowReason));
+            reasonTv.setTextSize(12f);
+            reasonTv.setTextColor(LiquidGlass.textMuted(lightTheme));
+            reasonTv.setPadding(dp(2), dp(5), 0, 0);
+            box.addView(reasonTv);
+        }
+
+        Bitmap previewBmp = decodeSampledBitmap(rec.imagePath, 900, 900);
+        if (previewBmp != null) {
+            box.addView(spaceV(12));
+            TextView imgLbl = new TextView(this);
+            imgLbl.setText(t("Attached Slip Photo") + " (" + t("Tap photo to zoom") + ")");
+            imgLbl.setTextSize(12f);
+            imgLbl.setTypeface(Typeface.DEFAULT_BOLD);
+            imgLbl.setTextColor(LiquidGlass.textMuted(lightTheme));
+            box.addView(imgLbl);
+            box.addView(spaceV(6));
+
+            ImageView iv = new ImageView(this);
+            iv.setImageBitmap(previewBmp);
+            iv.setAdjustViewBounds(true);
+            iv.setScaleType(ImageView.ScaleType.FIT_CENTER);
+            iv.setMaxHeight(dp(210));
+            iv.setBackground(LiquidGlass.mutedPill(this, 12, lightTheme));
+            iv.setPadding(dp(4), dp(4), dp(4), dp(4));
+            iv.setOnClickListener(v -> showFullPhotoDialog(rec.imagePath));
+            box.addView(iv, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        }
+
+        box.addView(spaceV(12));
+        TextView detLbl = new TextView(this);
+        detLbl.setText(t("Details (OCR Text)"));
+        detLbl.setTextSize(12.5f);
+        detLbl.setTypeface(Typeface.DEFAULT_BOLD);
+        detLbl.setTextColor(LiquidGlass.textPrimary(lightTheme));
+        box.addView(detLbl);
+        box.addView(spaceV(6));
+
+        TextView detTv = new TextView(this);
+        String bodyText = (rec.detailText != null && !rec.detailText.trim().isEmpty())
+                ? rec.detailText.trim()
+                : (rec.refNo != null && !rec.refNo.isEmpty() ? "Ref: " + rec.refNo : "-");
+        if (rec.nlpKeywords != null && !rec.nlpKeywords.isEmpty()) {
+            bodyText = bodyText + "\n\nNLP: " + rec.nlpKeywords;
+        }
+        detTv.setText(bodyText);
+        detTv.setTextSize(12.5f);
+        detTv.setLineSpacing(dp(3), 1f);
+        detTv.setTextColor(LiquidGlass.textPrimary(lightTheme));
+        detTv.setBackground(LiquidGlass.mutedPill(this, 12, lightTheme));
+        detTv.setPadding(dp(12), dp(10), dp(12), dp(10));
+        detTv.setTextIsSelectable(true);
+        box.addView(detTv);
+
+        sv.addView(box);
+        outer.addView(sv, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+        outer.addView(spaceV(12));
+
+        LinearLayout btns = new LinearLayout(this);
+        btns.setOrientation(LinearLayout.HORIZONTAL);
+        btns.addView(compactActionBtn(R.drawable.ic_text, t("Edit"), true, v -> {
+            dlg.dismiss();
+            showEditSlipDialog(rec, true);
+        }), new LinearLayout.LayoutParams(0, dp(46), 1.2f));
+        btns.addView(spaceH(8));
+        btns.addView(compactActionBtn(R.drawable.ic_close, t("Delete"), false, v -> {
+            SlipLedgerStore.deleteById(this, rec.id);
+            dlg.dismiss();
+            rebuildUi();
+        }), new LinearLayout.LayoutParams(0, dp(46), 1f));
+        btns.addView(spaceH(8));
+        btns.addView(compactActionBtn(R.drawable.ic_close, t("Close"), false, v -> dlg.dismiss()),
+                new LinearLayout.LayoutParams(0, dp(46), 0.9f));
+        outer.addView(btns);
+
+        dlg.setContentView(outer);
+        if (dlg.getWindow() != null) {
+            dlg.getWindow().setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
+            int maxW = Math.min(dp(400), getResources().getDisplayMetrics().widthPixels - dp(24));
+            int maxH = Math.round(getResources().getDisplayMetrics().heightPixels * 0.86f);
+            dlg.getWindow().setLayout(maxW, ViewGroup.LayoutParams.WRAP_CONTENT);
+            outer.setLayoutParams(new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+            sv.setLayoutParams(new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
+                    Math.min(maxH - dp(90), dp(460))));
+        }
+        dlg.show();
+    }
+
+    private void showFullPhotoDialog(String imagePath) {
+        if (imagePath == null || imagePath.isEmpty()) return;
+        Bitmap bmp = decodeSampledBitmap(imagePath, 1440, 1440);
+        if (bmp == null) {
+            Toast.makeText(this, t("No photo attached"), Toast.LENGTH_SHORT).show();
+            return;
+        }
+        Dialog dlg = new Dialog(this, android.R.style.Theme_Black_NoTitleBar_Fullscreen);
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setBackgroundColor(Color.parseColor("#09090B"));
+        root.setPadding(dp(12), dp(14), dp(12), dp(14));
+
+        final boolean[] zoomed = { false };
+        FrameLayout canvas = new FrameLayout(this);
+        canvas.setLayoutParams(new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+
+        Runnable renderPhoto = () -> {
+            canvas.removeAllViews();
+            ImageView iv = new ImageView(this);
+            iv.setImageBitmap(bmp);
+            if (!zoomed[0]) {
+                iv.setScaleType(ImageView.ScaleType.FIT_CENTER);
+                canvas.addView(iv, new FrameLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+            } else {
+                ScrollView vScroll = new ScrollView(this);
+                HorizontalScrollView hScroll = new HorizontalScrollView(this);
+                iv.setScaleType(ImageView.ScaleType.MATRIX);
+                int targetW = Math.max(bmp.getWidth(), getResources().getDisplayMetrics().widthPixels * 2);
+                int targetH = Math.round((float) targetW * bmp.getHeight() / Math.max(1, bmp.getWidth()));
+                iv.setScaleType(ImageView.ScaleType.FIT_XY);
+                hScroll.addView(iv, new ViewGroup.LayoutParams(targetW, targetH));
+                vScroll.addView(hScroll);
+                canvas.addView(vScroll, new FrameLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+            }
+        };
+        renderPhoto.run();
+        root.addView(canvas);
+        root.addView(spaceV(10));
+
+        LinearLayout bar = new LinearLayout(this);
+        bar.setOrientation(LinearLayout.HORIZONTAL);
+        TextView zoomBtn = chipToggle(t("Zoom 100%"), false, null);
+        zoomBtn.setOnClickListener(v -> {
+            zoomed[0] = !zoomed[0];
+            zoomBtn.setText(zoomed[0] ? t("Fit Screen") : t("Zoom 100%"));
+            renderPhoto.run();
+        });
+        bar.addView(zoomBtn, new LinearLayout.LayoutParams(0, dp(46), 1f));
+        bar.addView(spaceH(10));
+        bar.addView(actionButton(R.drawable.ic_close, t("Close"), true, v -> dlg.dismiss()),
+                new LinearLayout.LayoutParams(0, dp(46), 1f));
+        root.addView(bar);
+
+        dlg.setContentView(root);
+        dlg.show();
+    }
+
+    private void showEditSlipDialog(SlipRecord rec, boolean isUpdate) {
+        Dialog dlg = new Dialog(this);
+        dlg.requestWindowFeature(Window.FEATURE_NO_TITLE);
+
+        LinearLayout outer = new LinearLayout(this);
+        outer.setOrientation(LinearLayout.VERTICAL);
+        outer.setBackground(LiquidGlass.surface(this, 20, lightTheme, 0, false));
+        outer.setPadding(dp(16), dp(16), dp(16), dp(16));
+
+        ScrollView sv = new ScrollView(this);
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
 
         TextView title = new TextView(this);
         title.setText(t("Confirm Slip Details"));
@@ -557,62 +870,163 @@ public class MainActivity extends Activity implements ProEntitlementManager.List
         title.setTypeface(Typeface.DEFAULT_BOLD);
         title.setTextColor(LiquidGlass.textPrimary(lightTheme));
         box.addView(title);
-        box.addView(spaceV(12));
+        box.addView(spaceV(8));
+
+        Bitmap thumb = decodeSampledBitmap(rec.imagePath, 720, 480);
+        if (thumb != null) {
+            ImageView pv = new ImageView(this);
+            pv.setImageBitmap(thumb);
+            pv.setAdjustViewBounds(true);
+            pv.setMaxHeight(dp(135));
+            pv.setScaleType(ImageView.ScaleType.FIT_CENTER);
+            pv.setBackground(LiquidGlass.mutedPill(this, 12, lightTheme));
+            pv.setPadding(dp(4), dp(4), dp(4), dp(4));
+            pv.setOnClickListener(v -> showFullPhotoDialog(rec.imagePath));
+            box.addView(pv, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+            box.addView(spaceV(8));
+        }
+
+        String flowTxt = tf("AI Analysis: %s", t(SlipLedgerStore.flowLabelKey(rec)));
+        if (rec.flowReason != null && !rec.flowReason.isEmpty()) {
+            flowTxt += " (" + rec.flowReason + ")";
+        }
+        TextView aiBadge = new TextView(this);
+        aiBadge.setText(flowTxt);
+        aiBadge.setTextSize(12f);
+        aiBadge.setTypeface(Typeface.DEFAULT_BOLD);
+        int badgeCol = rec.isIncome ? LiquidGlass.INCOME_GREEN : LiquidGlass.accent(lightTheme);
+        aiBadge.setTextColor(badgeCol);
+        aiBadge.setBackground(LiquidGlass.iconBadge(this, 10, lightTheme, badgeCol));
+        aiBadge.setPadding(dp(10), dp(6), dp(10), dp(6));
+        box.addView(aiBadge);
+        box.addView(spaceV(10));
 
         EditText mEt = inputField(t("Merchant / Bank"), rec.merchantOrBank);
         box.addView(mEt);
         box.addView(spaceV(8));
 
+        LinearLayout amtDate = new LinearLayout(this);
+        amtDate.setOrientation(LinearLayout.HORIZONTAL);
         EditText aEt = inputField(t("Amount"), rec.amount > 0 ? String.format(Locale.US, "%.2f", rec.amount) : "");
         aEt.setInputType(android.text.InputType.TYPE_CLASS_NUMBER | android.text.InputType.TYPE_NUMBER_FLAG_DECIMAL);
-        box.addView(aEt);
-        box.addView(spaceV(12));
+        amtDate.addView(aEt, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.2f));
+        amtDate.addView(spaceH(8));
+        EditText dEt = inputField(t("Date"), rec.dateText != null ? rec.dateText : "");
+        amtDate.addView(dEt, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        box.addView(amtDate);
+        box.addView(spaceV(10));
 
         final boolean[] incFlag = { rec.isIncome };
         LinearLayout typeRow = new LinearLayout(this);
         typeRow.setOrientation(LinearLayout.HORIZONTAL);
-        TextView expBtn = chipToggle(t("Expense"), !incFlag[0], null);
-        TextView incBtn = chipToggle(t("Income"), incFlag[0], null);
-        expBtn.setOnClickListener(v -> {
-            incFlag[0] = false;
-            expBtn.setBackground(LiquidGlass.solidPill(this, 10, LiquidGlass.accent(lightTheme)));
-            expBtn.setTextColor(Color.WHITE);
-            incBtn.setBackground(LiquidGlass.mutedPill(this, 10, lightTheme));
-            incBtn.setTextColor(LiquidGlass.textPrimary(lightTheme));
-        });
-        incBtn.setOnClickListener(v -> {
-            incFlag[0] = true;
-            incBtn.setBackground(LiquidGlass.solidPill(this, 10, LiquidGlass.INCOME_GREEN));
-            incBtn.setTextColor(Color.WHITE);
-            expBtn.setBackground(LiquidGlass.mutedPill(this, 10, lightTheme));
-            expBtn.setTextColor(LiquidGlass.textPrimary(lightTheme));
-        });
+        TextView expBtn = chipToggle(t("Expense") + " / " + t("Transfer Out"), !incFlag[0], null);
+        TextView incBtn = chipToggle(t("Income") + " / " + t("Transfer In"), incFlag[0], null);
+        Runnable refreshTypePills = () -> {
+            expBtn.setBackground(!incFlag[0]
+                    ? LiquidGlass.solidPill(this, 10, LiquidGlass.EXPENSE_RED)
+                    : LiquidGlass.mutedPill(this, 10, lightTheme));
+            expBtn.setTextColor(!incFlag[0] ? Color.WHITE : LiquidGlass.textPrimary(lightTheme));
+            incBtn.setBackground(incFlag[0]
+                    ? LiquidGlass.solidPill(this, 10, LiquidGlass.INCOME_GREEN)
+                    : LiquidGlass.mutedPill(this, 10, lightTheme));
+            incBtn.setTextColor(incFlag[0] ? Color.WHITE : LiquidGlass.textPrimary(lightTheme));
+        };
+        refreshTypePills.run();
+        expBtn.setOnClickListener(v -> { incFlag[0] = false; refreshTypePills.run(); });
+        incBtn.setOnClickListener(v -> { incFlag[0] = true; refreshTypePills.run(); });
         typeRow.addView(expBtn, new LinearLayout.LayoutParams(0, dp(42), 1f));
         typeRow.addView(spaceH(8));
         typeRow.addView(incBtn, new LinearLayout.LayoutParams(0, dp(42), 1f));
         box.addView(typeRow);
-        box.addView(spaceV(14));
+        box.addView(spaceV(10));
 
-        box.addView(actionButton(R.drawable.ic_save, t("Save to Ledger"), true, v -> {
+        final String[] catKeys = { "Food", "Transport", "Utilities", "Shopping", "Transfer", "Income", "Other" };
+        final String[] selCat = { rec.categoryKey != null && !rec.categoryKey.isEmpty() ? rec.categoryKey : "Other" };
+        HorizontalScrollView catScroll = new HorizontalScrollView(this);
+        catScroll.setHorizontalScrollBarEnabled(false);
+        LinearLayout catRow = new LinearLayout(this);
+        catRow.setOrientation(LinearLayout.HORIZONTAL);
+        final TextView[] catBtns = new TextView[catKeys.length];
+        Runnable refreshCatPills = () -> {
+            for (int i = 0; i < catKeys.length; i++) {
+                boolean active = catKeys[i].equals(selCat[0]);
+                catBtns[i].setBackground(active
+                        ? LiquidGlass.solidPill(this, 10, LiquidGlass.accent(lightTheme))
+                        : LiquidGlass.mutedPill(this, 10, lightTheme));
+                catBtns[i].setTextColor(active ? Color.WHITE : LiquidGlass.textPrimary(lightTheme));
+            }
+        };
+        for (int i = 0; i < catKeys.length; i++) {
+            final String ck = catKeys[i];
+            TextView cb = chipToggle(t(ck), ck.equals(selCat[0]), v -> {
+                selCat[0] = ck;
+                refreshCatPills.run();
+            });
+            cb.setTextSize(12f);
+            cb.setPadding(dp(12), dp(8), dp(12), dp(8));
+            catBtns[i] = cb;
+            LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(36));
+            if (i > 0) clp.leftMargin = dp(6);
+            catRow.addView(cb, clp);
+        }
+        refreshCatPills.run();
+        catScroll.addView(catRow);
+        box.addView(catScroll);
+        box.addView(spaceV(10));
+
+        TextView detLabel = new TextView(this);
+        detLabel.setText(t("Details (OCR Text)"));
+        detLabel.setTextSize(12f);
+        detLabel.setTypeface(Typeface.DEFAULT_BOLD);
+        detLabel.setTextColor(LiquidGlass.textMuted(lightTheme));
+        box.addView(detLabel);
+        box.addView(spaceV(4));
+
+        EditText detEt = inputField(t("Details (OCR Text)"), rec.detailText != null ? rec.detailText : "");
+        detEt.setMinLines(3);
+        detEt.setMaxLines(6);
+        detEt.setTextSize(12.5f);
+        detEt.setGravity(Gravity.TOP | Gravity.START);
+        box.addView(detEt);
+
+        sv.addView(box);
+        outer.addView(sv, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+        outer.addView(spaceV(12));
+
+        outer.addView(actionButton(R.drawable.ic_save, t(isUpdate ? "Save Changes" : "Save to Ledger"), true, v -> {
             rec.merchantOrBank = mEt.getText().toString().trim();
             if (rec.merchantOrBank.isEmpty()) rec.merchantOrBank = "Slip / Receipt";
             try { rec.amount = Double.parseDouble(aEt.getText().toString().trim().replace(",", "")); }
             catch (Exception ignored) { rec.amount = 0.0; }
+            String dt = dEt.getText().toString().trim();
+            if (!dt.isEmpty()) rec.dateText = dt;
+            boolean prevIncome = rec.isIncome;
             rec.isIncome = incFlag[0];
-            SlipLedgerStore.add(this, rec);
+            if (prevIncome != rec.isIncome || rec.flowType == null || rec.flowType.isEmpty()) {
+                rec.flowType = rec.isIncome ? "TRANSFER_IN"
+                        : ("Transfer".equals(selCat[0]) ? "TRANSFER_OUT" : "PURCHASE_EXPENSE");
+            }
+            rec.categoryKey = selCat[0];
+            rec.detailText = detEt.getText().toString().trim();
+            if (isUpdate) SlipLedgerStore.update(this, rec);
+            else SlipLedgerStore.add(this, rec);
             dlg.dismiss();
-            currentTab = TAB_SUMMARY;
+            currentTab = TAB_LEDGER;
             Toast.makeText(this, t("Saved to ledger"), Toast.LENGTH_SHORT).show();
             rebuildUi();
         }));
-        box.addView(spaceV(8));
-        box.addView(actionButton(R.drawable.ic_close, t("Cancel"), false, v -> dlg.dismiss()));
+        outer.addView(spaceV(8));
+        outer.addView(actionButton(R.drawable.ic_close, t("Cancel"), false, v -> dlg.dismiss()));
 
-        dlg.setContentView(box);
+        dlg.setContentView(outer);
         if (dlg.getWindow() != null) {
             dlg.getWindow().setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
-            dlg.getWindow().setLayout(Math.min(dp(380), getResources().getDisplayMetrics().widthPixels - dp(28)),
-                    ViewGroup.LayoutParams.WRAP_CONTENT);
+            int maxW = Math.min(dp(390), getResources().getDisplayMetrics().widthPixels - dp(24));
+            int maxH = Math.round(getResources().getDisplayMetrics().heightPixels * 0.86f);
+            dlg.getWindow().setLayout(maxW, ViewGroup.LayoutParams.WRAP_CONTENT);
+            sv.setLayoutParams(new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
+                    Math.min(maxH - dp(140), dp(430))));
         }
         dlg.show();
     }
@@ -698,8 +1112,8 @@ public class MainActivity extends Activity implements ProEntitlementManager.List
         eh.setTextColor(LiquidGlass.textPrimary(lightTheme));
         engineCard.addView(eh);
         TextView eb = new TextView(this);
-        String statusStr = engineState == EngineState.READY ? t("QTensor OpenThai 2.2 Finance Parser Ready 100%")
-                : (engineState == EngineState.LOADING ? t("Preparing offline QTensor Thai/EN engine (27.5 MB)...")
+        String statusStr = engineState == EngineState.READY ? t("OpenThai 2.2 Text OCR + NLP Lite Ready 100%")
+                : (engineState == EngineState.LOADING ? t("Preparing lightweight QTensor Text + NLP AI...")
                 : tf("Failed to load AI model: %s", engineError));
         eb.setText(statusStr + "\n" + t("All slips and amounts stay 100% on-device. Zero cloud uploads."));
         eb.setTextSize(12f);
@@ -812,6 +1226,7 @@ public class MainActivity extends Activity implements ProEntitlementManager.List
         rebuildUi();
         executor.execute(() -> {
             try {
+                final String recordId = String.valueOf(System.currentTimeMillis());
                 File tmp = new File(getCacheDir(), "scan_slip.jpg");
                 try (InputStream is = getContentResolver().openInputStream(uri);
                      FileOutputStream fos = new FileOutputStream(tmp)) {
@@ -819,21 +1234,19 @@ public class MainActivity extends Activity implements ProEntitlementManager.List
                     int n;
                     while (is != null && (n = is.read(buf)) > 0) fos.write(buf, 0, n);
                 }
-                if (nativeHandle == 0L) {
-                    File textModel = modelManager.ensureTextModel();
-                    long h = QTensorOcrNative.nativeCreate(4);
-                    if (h != 0L && QTensorOcrNative.nativeLoadText(h, textModel.getAbsolutePath()) == 0) {
-                        nativeHandle = h;
-                        engineState = EngineState.READY;
-                    }
-                }
+                ensureEngineLoaded();
                 String raw = nativeHandle != 0L ? QTensorOcrNative.nativeRunTextFile(nativeHandle, tmp.getAbsolutePath()) : "";
-                SlipRecord parsed = SlipParser.parse(raw);
+                String nlpJson = (nativeHandle != 0L && nlpReady && raw != null && !raw.trim().isEmpty())
+                        ? QTensorOcrNative.nativeAnalyzeNlpJson(nativeHandle, raw)
+                        : "";
+                String savedImagePath = SlipLedgerStore.saveSlipImage(this, tmp, recordId);
+                SlipRecord parsed = SlipParser.parse(raw, nlpJson, savedImagePath);
+                parsed.id = recordId;
                 DailyQuotaManager.consumeOne(this, pro);
                 runOnUiThread(() -> {
                     scanning = false;
                     rebuildUi();
-                    showEditSlipDialog(parsed);
+                    showEditSlipDialog(parsed, false);
                 });
             } catch (Exception e) {
                 runOnUiThread(() -> {

@@ -8,17 +8,15 @@ import java.io.IOException;
 import java.io.InputStream;
 
 /**
- * Unpacks and validates the 3 bundled offline QTensor Table AI models (~27.5 MB):
- * openthai22_text.qocr, pp_doclayout_m.qlayout, slanet_plus.qtable.
+ * Unpacks and validates the bundled lightweight QTensor Text OCR + OpenThai NLP Lite models:
+ * openthai22_text.qocr (~8.2 MB) and openthai20_nlp_lite.qnlp (~30.4 MB).
  */
 public final class QSlipModelManager {
 
     public static final String ASSET_TEXT = "models/openthai22_text.qocr";
     public static final String FILE_TEXT = "openthai22_text.qocr";
-    public static final String ASSET_LAYOUT = "models/pp_doclayout_m.qlayout";
-    public static final String FILE_LAYOUT = "pp_doclayout_m.qlayout";
-    public static final String ASSET_TABLE = "models/slanet_plus.qtable";
-    public static final String FILE_TABLE = "slanet_plus.qtable";
+    public static final String ASSET_NLP = "models/openthai20_nlp_lite.qnlp";
+    public static final String FILE_NLP = "openthai20_nlp_lite.qnlp";
 
     private final Context ctx;
     private final File modelsDir;
@@ -35,12 +33,8 @@ public final class QSlipModelManager {
         return ensureAsset(ASSET_TEXT, FILE_TEXT, 1024L * 1024L);
     }
 
-    public File ensureLayoutModel() throws IOException {
-        return ensureAsset(ASSET_LAYOUT, FILE_LAYOUT, 1024L * 1024L);
-    }
-
-    public File ensureTableModel() throws IOException {
-        return ensureAsset(ASSET_TABLE, FILE_TABLE, 1024L * 1024L);
+    public File ensureNlpModel() throws IOException {
+        return ensureAsset(ASSET_NLP, FILE_NLP, 1024L * 1024L);
     }
 
     private File ensureAsset(String assetPath, String fileName, long minBytes) throws IOException {
