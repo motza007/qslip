@@ -24,8 +24,8 @@ import java.util.List;
  */
 public class ProEntitlementManager {
     public static final String PRODUCT_ID = "qslip_pro_lifetime";
-    public static final String FALLBACK_PRICE_TH = "฿149";
-    public static final String FALLBACK_PRICE_EN = "$4.99";
+    public static final String FALLBACK_PRICE_TH = "฿79";
+    public static final String FALLBACK_PRICE_EN = "$2.49";
 
     private static final String PREFS = "qslip_pro_prefs";
     private static final String KEY_IS_PRO = "is_pro";

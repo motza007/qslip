@@ -117,6 +117,9 @@ public final class AppLang {
         m.put("Other", "อื่นๆ");
         m.put("Camera permission is required to capture a slip", "ต้องอนุญาตใช้กล้องก่อนถ่ายรูปสลิป");
         m.put("Could not read slip image", "ไม่สามารถอ่านรูปภาพได้");
+        m.put("Watch Ad for +2 Free Credits", "ดูโฆษณาสั้น รับเพิ่ม +2 ครั้งฟรี");
+        m.put("Earned +2 free credits!", "รับสิทธิ์เพิ่มฟรี +2 ครั้งแล้ว!");
+        m.put("Ad loading... please try again in a moment", "กำลังโหลดโฆษณา กรุณาลองอีกครั้งสักครู่");
         EN_TO_TH = Collections.unmodifiableMap(m);
     }
 

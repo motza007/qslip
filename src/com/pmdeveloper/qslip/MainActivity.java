@@ -75,6 +75,7 @@ public class MainActivity extends Activity implements ProEntitlementManager.List
     private long nativeHandle = 0L;
     private QSlipModelManager modelManager;
     private ProEntitlementManager proManager;
+    private AdMobRewardedManager adMobManager;
     private final ExecutorService executor = Executors.newSingleThreadExecutor();
     private Uri pendingCameraUri;
 
@@ -84,6 +85,9 @@ public class MainActivity extends Activity implements ProEntitlementManager.List
         lightTheme = getSharedPreferences(PREFS, MODE_PRIVATE).getBoolean(KEY_LIGHT, true);
         modelManager = new QSlipModelManager(this);
         proManager = new ProEntitlementManager(this, this);
+        if (!ProEntitlementManager.isPro(this)) {
+            adMobManager = new AdMobRewardedManager(this);
+        }
 
         applySystemBars();
         rebuildUi();
@@ -1087,6 +1091,18 @@ public class MainActivity extends Activity implements ProEntitlementManager.List
 
         boolean isPro = ProEntitlementManager.isPro(this);
         String price = ProEntitlementManager.getDisplayPrice(this);
+        if (!isPro) {
+            sheet.addView(actionButton(R.drawable.ic_play, t("Watch Ad for +2 Free Credits"), false, v -> {
+                dlg.dismiss();
+                if (adMobManager == null) adMobManager = new AdMobRewardedManager(this);
+                adMobManager.showRewardedAd(this, () -> {
+                    DailyQuotaManager.grantBonus(this, 2);
+                    rebuildUi();
+                    Toast.makeText(this, t("Earned +2 free credits!"), Toast.LENGTH_LONG).show();
+                }, msg -> Toast.makeText(this, msg, Toast.LENGTH_SHORT).show());
+            }));
+            sheet.addView(spaceV(8));
+        }
         sheet.addView(actionButton(R.drawable.ic_crown,
                 isPro ? t("QSlip Pro Active (Unlimited)") : tf("Unlock QSlip Pro (%s Lifetime)", price),
                 !isPro, v -> { dlg.dismiss(); if (!isPro) showProPaywallDialog(); }));
@@ -1132,7 +1148,8 @@ public class MainActivity extends Activity implements ProEntitlementManager.List
         dlg.requestWindowFeature(Window.FEATURE_NO_TITLE);
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
-        box.setBackground(LiquidGlass.surface(this, 20, lightTheme, 0, false));
+        box.setBackground(LiquidGlass.modalSurface(this, 24, lightTheme));
+        box.setElevation(dp(18));
         box.setPadding(dp(18), dp(18), dp(18), dp(18));
 
         String price = ProEntitlementManager.getDisplayPrice(this);
@@ -1162,6 +1179,16 @@ public class MainActivity extends Activity implements ProEntitlementManager.List
             box.addView(pv);
         }
         box.addView(spaceV(14));
+        box.addView(actionButton(R.drawable.ic_play, t("Watch Ad for +2 Free Credits"), false, v -> {
+            dlg.dismiss();
+            if (adMobManager == null) adMobManager = new AdMobRewardedManager(this);
+            adMobManager.showRewardedAd(this, () -> {
+                DailyQuotaManager.grantBonus(this, 2);
+                rebuildUi();
+                Toast.makeText(this, t("Earned +2 free credits!"), Toast.LENGTH_LONG).show();
+            }, msg -> Toast.makeText(this, msg, Toast.LENGTH_SHORT).show());
+        }));
+        box.addView(spaceV(8));
         box.addView(actionButton(R.drawable.ic_crown, tf("Unlock Forever (%s)", price), true, v -> {
             dlg.dismiss();
             proManager.launchPurchase();
@@ -1323,8 +1350,10 @@ public class MainActivity extends Activity implements ProEntitlementManager.List
         btn.setGravity(Gravity.CENTER);
         btn.setMinimumHeight(dp(48));
         btn.setPadding(dp(14), dp(12), dp(14), dp(12));
-        btn.setBackground(primary ? LiquidGlass.solidPill(this, 14, LiquidGlass.accent(lightTheme))
-                : LiquidGlass.mutedPill(this, 14, lightTheme));
+        btn.setBackground(primary ? LiquidGlass.solidPill(this, 22, LiquidGlass.accent(lightTheme))
+                : LiquidGlass.mutedPill(this, 22, lightTheme));
+        LiquidGlass.applyButtonDepth(btn, primary, lightTheme);
+        LiquidGlass.attachPressScale(btn);
         btn.setClickable(true);
         int fg = primary ? Color.WHITE : LiquidGlass.textPrimary(lightTheme);
         btn.addView(LiquidGlass.vectorIcon(this, iconRes, 18, fg));
@@ -1344,9 +1373,12 @@ public class MainActivity extends Activity implements ProEntitlementManager.List
         LinearLayout btn = new LinearLayout(this);
         btn.setOrientation(LinearLayout.HORIZONTAL);
         btn.setGravity(Gravity.CENTER);
-        btn.setPadding(dp(8), dp(8), dp(8), dp(8));
-        btn.setBackground(primary ? LiquidGlass.solidPill(this, 12, LiquidGlass.accent(lightTheme))
-                : LiquidGlass.mutedPill(this, 12, lightTheme));
+        btn.setMinimumHeight(dp(44));
+        btn.setPadding(dp(10), dp(8), dp(10), dp(8));
+        btn.setBackground(primary ? LiquidGlass.solidPill(this, 18, LiquidGlass.accent(lightTheme))
+                : LiquidGlass.mutedPill(this, 18, lightTheme));
+        LiquidGlass.applyButtonDepth(btn, primary, lightTheme);
+        LiquidGlass.attachPressScale(btn);
         btn.setClickable(true);
         int fg = primary ? Color.WHITE : LiquidGlass.textPrimary(lightTheme);
         btn.addView(LiquidGlass.vectorIcon(this, iconRes, 17, fg));
